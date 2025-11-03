@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "echo 'Load the extension in Chrome at chrome://extensions/ in developer mode'",
     "build": "echo 'No build process needed - extension is ready to load'",
-    "lint": "echo 'Add ESLint configuration if needed'",
+    "lint": "eslint *.js",
+    "lint:fix": "eslint *.js --fix",
     "test": "echo 'Add tests here'"
   },
   "keywords": [

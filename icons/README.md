@@ -11,7 +11,7 @@ This directory contains the extension icons in different sizes:
 You can create your own icons or use an online icon generator. The icons should:
 
 1. Be simple and recognizable at small sizes
-2. Use colors that work well with both light and dark themes
+2. Use colors with good contrast and accessibility (sufficient contrast ratio)
 3. Be in PNG format with transparent backgrounds
 4. Follow the recommended sizes exactly
 

@@ -1,53 +1,125 @@
+"use strict";
+
 class StandupExtension {
     constructor() {
         this.jiraConfig = null;
         this.tickets = [];
+        this.selectedTicketKey = null;
+        this.additionalTickets = []; // Store additional tickets
+        this.selectedAdditionalTicketKey = null; // Track selected additional ticket
+        this.eventListeners = new Map(); // Track event listeners for cleanup
+        this.cachedElements = {}; // Cache frequently used elements
         this.init();
     }
 
+    // Generic helper to show a loading state on a button
+    setButtonLoading(btn, loadingText = 'Working...') {
+        if (!btn || btn.dataset.loading === 'true') return;
+        btn.dataset.originalText = btn.textContent;
+        btn.textContent = loadingText;
+        btn.disabled = true;
+        btn.classList.add('loading');
+        btn.dataset.loading = 'true';
+    }
+
+    // Restore previous button state
+    restoreButtonState(btn) {
+        if (!btn || btn.dataset.loading !== 'true') return;
+        btn.textContent = btn.dataset.originalText || btn.textContent;
+        btn.disabled = false;
+        btn.classList.remove('loading');
+        delete btn.dataset.loading;
+        delete btn.dataset.originalText;
+    }
+
+    // Cache frequently used DOM elements
+    cacheElements() {
+        this.cachedElements = {
+            loadingDiv: document.getElementById('loadingDiv'),
+            errorDiv: document.getElementById('errorDiv'),
+            configureDiv: document.getElementById('configureDiv'),
+            mainContent: document.getElementById('mainContent'),
+            errorMessage: document.getElementById('errorMessage'),
+            ticketTabs: document.getElementById('ticketTabs'),
+            selectedTicketDetails: document.getElementById('selectedTicketDetails'),
+            additionalTicketTabs: document.getElementById('additionalTicketTabs'),
+            selectedAdditionalTicket: document.getElementById('selectedAdditionalTicket'),
+            freeformTickets: document.getElementById('freeformTickets'),
+            historyModal: document.getElementById('historyModal'),
+            historyContent: document.getElementById('historyContent'),
+            settingsBtn: document.getElementById('settingsBtn'),
+            retryBtn: document.getElementById('retryBtn'),
+            addTicketBtn: document.getElementById('addTicketBtn'),
+            addAdditionalTicketBtn: document.getElementById('addAdditionalTicketBtn'),
+            viewHistoryBtn: document.getElementById('viewHistoryBtn'),
+            closeHistoryBtn: document.getElementById('closeHistoryBtn'),
+            clearHistoryBtn: document.getElementById('clearHistoryBtn')
+        };
+    }
+
+    // Utility method for input sanitization
+    sanitizeHTML(str) {
+        if (!str) return '';
+        const div = document.createElement('div');
+        div.textContent = str;
+        return div.innerHTML;
+    }
+
+    // Utility method for escaping HTML attributes
+    escapeAttribute(str) {
+        if (!str) return '';
+        return str.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    // Helper method to add tracked event listeners
+    addTrackedEventListener(element, event, handler, options = {}) {
+        if (!element) return;
+
+        element.addEventListener(event, handler, options);
+
+        // Store for cleanup
+        const key = `${element.tagName || 'unknown'}_${event}_${Date.now()}`;
+        this.eventListeners.set(key, { element, event, handler, options });
+    }
+
+    // Clean up all tracked event listeners
+    cleanupEventListeners() {
+        for (const [key, { element, event, handler, options }] of this.eventListeners) {
+            if (element && element.removeEventListener) {
+                element.removeEventListener(event, handler, options);
+            }
+        }
+        this.eventListeners.clear();
+    }
+
     async init() {
+        this.cacheElements();
         await this.loadConfiguration();
         this.bindEvents();
-        this.setupInitialFreeformTicket();
+        await this.loadAdditionalTickets();
         await this.loadTickets();
     }
 
-    setupInitialFreeformTicket() {
-        // Setup the initial freeform ticket that's already in the HTML
-        const initialTicket = document.querySelector('.freeform-ticket');
-        if (initialTicket) {
-            const ticketInput = initialTicket.querySelector('.ticket-input');
-            
-            // Add blur event to convert to link
-            if (ticketInput) {
-                ticketInput.addEventListener('blur', () => {
-                    const ticketKey = ticketInput.value.trim();
-                    if (ticketKey && this.jiraConfig && this.jiraConfig.domain) {
-                        this.convertInputToLink(ticketInput, ticketKey);
-                    }
-                });
-            }
+    async loadAdditionalTickets() {
+        try {
+            const result = await chrome.storage.local.get(['additionalTickets']);
+            this.additionalTickets = result.additionalTickets || [];
+            this.renderAdditionalTicketTabs();
 
-            // Add submit functionality
-            const submitBtn = initialTicket.querySelector('.submit-ticket-btn');
-            if (submitBtn) {
-                submitBtn.addEventListener('click', () => {
-                    const ticketKey = this.getTicketKeyFromRow(initialTicket);
-                    if (ticketKey) {
-                        this.submitTicketUpdate(ticketKey, initialTicket);
-                    } else {
-                        alert('Please enter a ticket number');
-                    }
-                });
+            if (this.additionalTickets.length > 0) {
+                this.selectAdditionalTicket(this.additionalTickets[0].key);
             }
+        } catch (error) {
+            console.error('Error loading additional tickets:', error);
+            this.additionalTickets = [];
+        }
+    }
 
-            // Add remove functionality
-            const removeBtn = initialTicket.querySelector('.remove-ticket-btn');
-            if (removeBtn) {
-                removeBtn.addEventListener('click', () => {
-                    initialTicket.remove();
-                });
-            }
+    async saveAdditionalTickets() {
+        try {
+            await chrome.storage.local.set({ additionalTickets: this.additionalTickets });
+        } catch (error) {
+            console.error('Error saving additional tickets:', error);
         }
     }
 
@@ -55,7 +127,7 @@ class StandupExtension {
         try {
             const result = await chrome.storage.sync.get(['jiraConfig']);
             this.jiraConfig = result.jiraConfig;
-            
+
             if (!this.jiraConfig || !this.jiraConfig.domain || !this.jiraConfig.apiToken || !this.jiraConfig.email) {
                 this.showConfigureView();
                 return;
@@ -67,10 +139,20 @@ class StandupExtension {
     }
 
     bindEvents() {
-        // Settings button
-        document.getElementById('settingsBtn').addEventListener('click', () => {
-            chrome.runtime.openOptionsPage();
+        // Tab navigation
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                this.switchTab(e.target.dataset.tab);
+            });
         });
+
+        // Settings button
+        if (this.cachedElements.settingsBtn) {
+            this.addTrackedEventListener(this.cachedElements.settingsBtn, 'click', () => {
+                chrome.runtime.openOptionsPage();
+            });
+        }
+
 
         // Configure button
         document.getElementById('openSettingsBtn')?.addEventListener('click', () => {
@@ -83,15 +165,12 @@ class StandupExtension {
             await this.loadTickets();
         });
 
-        // Add ticket button
-        document.getElementById('addTicketBtn').addEventListener('click', () => {
-            this.addFreeformTicket();
-        });
-
-        // Submit all button
-        document.getElementById('submitAllBtn').addEventListener('click', () => {
-            this.submitAllUpdates();
-        });
+        // Add additional ticket button
+        if (this.cachedElements.addAdditionalTicketBtn) {
+            this.addTrackedEventListener(this.cachedElements.addAdditionalTicketBtn, 'click', () => {
+                this.addAdditionalTicket();
+            });
+        }
 
         // View history button
         document.getElementById('viewHistoryBtn').addEventListener('click', () => {
@@ -103,6 +182,12 @@ class StandupExtension {
             this.hideHistory();
         });
 
+        // Clear history button
+        const clearBtn = document.getElementById('clearHistoryBtn');
+        if (clearBtn) {
+            clearBtn.addEventListener('click', () => this.clearHistory());
+        }
+
         // Close modal when clicking outside
         document.getElementById('historyModal').addEventListener('click', (e) => {
             if (e.target.id === 'historyModal') {
@@ -111,33 +196,59 @@ class StandupExtension {
         });
     }
 
+    switchTab(tabName) {
+        // Update tab buttons
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.classList.remove('active');
+        });
+
+        const activeTabBtn = document.querySelector(`[data-tab="${tabName}"]`);
+        if (activeTabBtn) {
+            activeTabBtn.classList.add('active');
+        }
+
+        // Update tab content
+        document.querySelectorAll('.tab-content').forEach(content => {
+            content.classList.remove('active');
+        });
+
+        const activeTabContent = document.getElementById(tabName);
+        if (activeTabContent) {
+            activeTabContent.classList.add('active');
+        }
+    }
+
     showLoading() {
-        document.getElementById('loadingDiv').classList.remove('hidden');
-        document.getElementById('errorDiv').classList.add('hidden');
-        document.getElementById('configureDiv').classList.add('hidden');
-        document.getElementById('mainContent').classList.add('hidden');
+        const elements = this.cachedElements;
+        if (elements.loadingDiv) elements.loadingDiv.classList.remove('hidden');
+        if (elements.errorDiv) elements.errorDiv.classList.add('hidden');
+        if (elements.configureDiv) elements.configureDiv.classList.add('hidden');
+        if (elements.mainContent) elements.mainContent.classList.add('hidden');
     }
 
     showError(message) {
-        document.getElementById('errorMessage').textContent = message;
-        document.getElementById('errorDiv').classList.remove('hidden');
-        document.getElementById('loadingDiv').classList.add('hidden');
-        document.getElementById('configureDiv').classList.add('hidden');
-        document.getElementById('mainContent').classList.add('hidden');
+        const elements = this.cachedElements;
+        if (elements.errorMessage) elements.errorMessage.textContent = message;
+        if (elements.errorDiv) elements.errorDiv.classList.remove('hidden');
+        if (elements.loadingDiv) elements.loadingDiv.classList.add('hidden');
+        if (elements.configureDiv) elements.configureDiv.classList.add('hidden');
+        if (elements.mainContent) elements.mainContent.classList.add('hidden');
     }
 
     showConfigureView() {
-        document.getElementById('configureDiv').classList.remove('hidden');
-        document.getElementById('loadingDiv').classList.add('hidden');
-        document.getElementById('errorDiv').classList.add('hidden');
-        document.getElementById('mainContent').classList.add('hidden');
+        const elements = this.cachedElements;
+        if (elements.configureDiv) elements.configureDiv.classList.remove('hidden');
+        if (elements.loadingDiv) elements.loadingDiv.classList.add('hidden');
+        if (elements.errorDiv) elements.errorDiv.classList.add('hidden');
+        if (elements.mainContent) elements.mainContent.classList.add('hidden');
     }
 
     showMainContent() {
-        document.getElementById('mainContent').classList.remove('hidden');
-        document.getElementById('loadingDiv').classList.add('hidden');
-        document.getElementById('errorDiv').classList.add('hidden');
-        document.getElementById('configureDiv').classList.add('hidden');
+        const elements = this.cachedElements;
+        if (elements.mainContent) elements.mainContent.classList.remove('hidden');
+        if (elements.loadingDiv) elements.loadingDiv.classList.add('hidden');
+        if (elements.errorDiv) elements.errorDiv.classList.add('hidden');
+        if (elements.configureDiv) elements.configureDiv.classList.add('hidden');
     }
 
     async loadTickets() {
@@ -147,6 +258,13 @@ class StandupExtension {
         }
 
         this.showLoading();
+
+        // Disable interactive buttons during load
+        const addBtn = document.getElementById('addTicketBtn');
+        const historyBtn = document.getElementById('viewHistoryBtn');
+        const originalDisabled = [addBtn?.disabled, historyBtn?.disabled];
+        if (addBtn) addBtn.disabled = true;
+        if (historyBtn) historyBtn.disabled = true;
 
         try {
             // Use the new /search/jql endpoint and updated body format
@@ -158,11 +276,18 @@ class StandupExtension {
                     maxResults: 50
                 })
             });
-
-            const data = await response.json();
+            let data = {};
+            try {
+                data = await response.json();
+            } catch (jsonErr) {
+                console.warn('Failed to parse JSON response from Jira', jsonErr);
+            }
 
             if (!response.ok) {
-                throw new Error(data.errorMessages?.[0] || 'Failed to fetch tickets');
+                const errorMessage = Array.isArray(data.errorMessages) && data.errorMessages.length > 0
+                    ? data.errorMessages[0]
+                    : data.message || `HTTP ${response.status}: ${response.statusText}`;
+                throw new Error(errorMessage);
             }
 
             this.tickets = data.issues || [];
@@ -170,57 +295,166 @@ class StandupExtension {
             this.showMainContent();
         } catch (error) {
             console.error('Error loading tickets:', error);
-            this.showError(`Failed to load tickets: ${error.message}`);
+            let errorMessage = 'Failed to load tickets';
+
+            if (error.name === 'TypeError' && error.message.includes('fetch')) {
+                errorMessage = 'Network error. Please check your internet connection.';
+            } else if (error.message.includes('401')) {
+                errorMessage = 'Authentication failed. Please check your API token in settings.';
+            } else if (error.message.includes('403')) {
+                errorMessage = 'Access denied. Please check your Jira permissions.';
+            } else if (error.message) {
+                errorMessage = `Failed to load tickets: ${error.message}`;
+            }
+
+            this.showError(errorMessage);
+        } finally {
+            // Restore buttons
+            if (addBtn) addBtn.disabled = originalDisabled[0] || false;
+            if (historyBtn) historyBtn.disabled = originalDisabled[1] || false;
         }
     }
 
     renderTickets() {
-        const ticketsList = document.getElementById('ticketsList');
-        ticketsList.innerHTML = '';
+        this.renderTicketTabs();
+        if (this.tickets.length > 0) {
+            // Select the first ticket by default
+            this.selectTicket(this.tickets[0].key);
+        } else {
+            this.showNoTicketsSelected();
+        }
+    }
+
+    renderTicketTabs() {
+        const ticketTabs = this.cachedElements.ticketTabs;
+        if (!ticketTabs) return;
+
+        // Clean up existing event listeners before clearing content
+        const existingTabs = ticketTabs.querySelectorAll('.ticket-tab');
+        existingTabs.forEach(tab => {
+            // Remove any existing click listeners
+            const newTab = tab.cloneNode(true);
+            if (tab.parentNode) {
+                tab.parentNode.replaceChild(newTab, tab);
+            }
+        });
+
+        ticketTabs.innerHTML = '';
 
         if (this.tickets.length === 0) {
-            ticketsList.innerHTML = '<p class="no-tickets">No assigned tickets found.</p>';
+            ticketTabs.innerHTML = '<div class="no-tickets">No assigned tickets found.</div>';
             return;
         }
 
         this.tickets.forEach(ticket => {
-            const ticketCard = this.createTicketCard(ticket);
-            ticketsList.appendChild(ticketCard);
+            const tab = this.createTicketTab(ticket);
+            ticketTabs.appendChild(tab);
         });
     }
 
-    createTicketCard(ticket) {
-        const card = document.createElement('div');
-        card.className = 'ticket-card';
-        card.dataset.ticketKey = ticket.key;
+    createTicketTab(ticket) {
+        const tab = document.createElement('div');
+        tab.className = 'ticket-tab';
+        tab.dataset.ticketKey = ticket.key;
 
         const statusClass = this.getStatusClass(ticket.fields.status.name);
-        const ticketUrl = `https://${this.jiraConfig.domain}.atlassian.net/browse/${ticket.key}`;
 
-        card.innerHTML = `
-            <div class="ticket-header">
-                <div class="ticket-info">
-                    <h3>${ticket.key}: ${ticket.fields.summary}</h3>
-                    <span class="ticket-status ${statusClass}">${ticket.fields.status.name}</span>
+        // Sanitize content before adding to DOM
+        const sanitizedKey = this.sanitizeHTML(ticket.key);
+        const sanitizedStatusName = this.sanitizeHTML(ticket.fields.status.name);
+
+        tab.innerHTML = `
+            <div class="ticket-key">${sanitizedKey}</div>
+            <div class="ticket-status ${statusClass}">${sanitizedStatusName}</div>
+        `;
+
+        // Use tracked event listener
+        const clickHandler = () => this.selectTicket(ticket.key);
+        this.addTrackedEventListener(tab, 'click', clickHandler);
+
+        return tab;
+    }
+
+    selectTicket(ticketKey) {
+        // Update tab selection
+        document.querySelectorAll('.ticket-tab').forEach(tab => {
+            tab.classList.remove('active');
+        });
+
+        const ticketTab = document.querySelector(`[data-ticket-key="${ticketKey}"]`);
+        if (ticketTab) {
+            ticketTab.classList.add('active');
+        }
+
+        // Show ticket details
+        this.selectedTicketKey = ticketKey;
+        this.renderTicketDetails(ticketKey);
+    }
+
+    renderTicketDetails(ticketKey) {
+        const ticket = this.tickets.find(t => t.key === ticketKey);
+        if (!ticket) return;
+
+        const detailsContainer = this.cachedElements.selectedTicketDetails;
+        if (!detailsContainer) return;
+
+        const statusClass = this.getStatusClass(ticket.fields.status.name);
+        const ticketUrl = `https://${this.escapeAttribute(this.jiraConfig.domain)}.atlassian.net/browse/${this.escapeAttribute(ticket.key)}`;
+
+        // Sanitize all user-facing content
+        const sanitizedSummary = this.sanitizeHTML(ticket.fields.summary);
+        const sanitizedKey = this.sanitizeHTML(ticket.key);
+        const sanitizedStatusName = this.sanitizeHTML(ticket.fields.status.name);
+        const sanitizedDueDate = ticket.fields.duedate ? this.escapeAttribute(ticket.fields.duedate) : '';
+
+        detailsContainer.innerHTML = `
+            <div class="ticket-detail-card">
+                <div class="ticket-detail-header">
+                    <h3>${sanitizedSummary}</h3>
+                    <a href="${ticketUrl}" target="_blank" class="ticket-link">${sanitizedKey}</a>
+                    <div class="ticket-detail-status ${statusClass}">${sanitizedStatusName}</div>
                 </div>
-            </div>
-            <div class="ticket-row">
-                <a href="${ticketUrl}" target="_blank" class="ticket-link" title="Open ticket in Jira">${ticket.key}</a>
-                <textarea placeholder="Yesterday" class="yesterday-input" data-field="yesterday"></textarea>
-                <textarea placeholder="Today" class="today-input" data-field="today"></textarea>
-                <textarea placeholder="Blockers" class="blockers-input" data-field="blockers"></textarea>
-                <label for="completionDate-${ticket.key}">Completion Date:</label>
-                <input type="date" style="font-size: 12px;" class="completion-date-input" data-field="completionDate" value="${ticket.fields.duedate || ''}">
-                <button class="submit-ticket-btn" data-ticket-key="${ticket.key}">Submit</button>
+                <div class="ticket-form">
+                    <div class="form-group">
+                        <label>Yesterday</label>
+                        <textarea placeholder="What did you work on yesterday?" class="yesterday-input" data-field="yesterday"></textarea>
+                    </div>
+                    <div class="form-group">
+                        <label>Today</label>
+                        <textarea placeholder="What will you work on today?" class="today-input" data-field="today"></textarea>
+                    </div>
+                    <div class="form-group">
+                        <label>Blockers</label>
+                        <textarea placeholder="Any blockers or issues?" class="blockers-input" data-field="blockers"></textarea>
+                    </div>
+                    <div class="form-group">
+                        <label>Completion Date</label>
+                        <input type="date" class="completion-date-input" data-field="completionDate" value="${sanitizedDueDate}">
+                    </div>
+                    <div class="form-actions">
+                        <button class="btn btn-primary submit-ticket-btn" data-ticket-key="${this.escapeAttribute(ticket.key)}">Submit Update</button>
+                    </div>
+                </div>
             </div>
         `;
 
-        // Add event listener for individual submit button
-        card.querySelector('.submit-ticket-btn').addEventListener('click', () => {
-            this.submitTicketUpdate(ticket.key);
-        });
+        // Add event listener for the submit button
+        const submitButton = detailsContainer.querySelector('.submit-ticket-btn');
+        if (submitButton) {
+            const submitHandler = () => {
+                this.submitTicketUpdate(ticket.key, detailsContainer.querySelector('.ticket-detail-card'));
+            };
+            this.addTrackedEventListener(submitButton, 'click', submitHandler);
+        }
+    }
 
-        return card;
+    showNoTicketsSelected() {
+        const detailsContainer = document.getElementById('selectedTicketDetails');
+        detailsContainer.innerHTML = `
+            <div class="no-ticket-selected">
+                <p>Select a ticket to view details and provide updates</p>
+            </div>
+        `;
     }
 
     getStatusClass(status) {
@@ -237,106 +471,204 @@ class StandupExtension {
         return 'status-todo';
     }
 
-    addFreeformTicket() {
-        const freeformTickets = document.getElementById('freeformTickets');
-        const ticketDiv = document.createElement('div');
-        ticketDiv.className = 'freeform-ticket';
+    async addAdditionalTicket() {
+        const ticketKey = prompt('Enter ticket number (e.g., PROJ-123):');
+        if (!ticketKey || !ticketKey.trim()) {
+            return;
+        }
 
-        ticketDiv.innerHTML = `
-            <div class="ticket-row">
-                <input type="text" placeholder="Ticket #" class="ticket-input">
-                <textarea placeholder="Yesterday" class="yesterday-input"></textarea>
-                <textarea placeholder="Today" class="today-input"></textarea>
-                <textarea placeholder="Blockers" class="blockers-input"></textarea>
-                <input type="date" class="completion-date-input">
-                <button class="submit-ticket-btn">Submit</button>
-                <button class="remove-ticket-btn" title="Remove">×</button>
+        const trimmedKey = ticketKey.trim().toUpperCase();
+
+        // Check if ticket already exists
+        if (this.additionalTickets.find(t => t.key === trimmedKey)) {
+            alert('This ticket has already been added.');
+            return;
+        }
+
+        // Add to additional tickets array
+        const newTicket = {
+            key: trimmedKey,
+            yesterday: '',
+            today: '',
+            blockers: '',
+            completionDate: ''
+        };
+
+        this.additionalTickets.push(newTicket);
+        await this.saveAdditionalTickets();
+        this.renderAdditionalTicketTabs();
+        this.selectAdditionalTicket(trimmedKey);
+    }
+
+    renderAdditionalTicketTabs() {
+        const tabsContainer = this.cachedElements.additionalTicketTabs;
+        if (!tabsContainer) return;
+
+        // Clear existing tabs
+        tabsContainer.innerHTML = '';
+
+        if (this.additionalTickets.length === 0) {
+            tabsContainer.innerHTML = '<div class="no-additional-tickets">No information</div>';
+            return;
+        }
+
+        this.additionalTickets.forEach(ticket => {
+            const tab = this.createAdditionalTicketTab(ticket);
+            tabsContainer.appendChild(tab);
+        });
+    }
+
+    createAdditionalTicketTab(ticket) {
+        const tab = document.createElement('div');
+        tab.className = 'additional-ticket-tab';
+        tab.dataset.ticketKey = ticket.key;
+
+        const sanitizedKey = this.sanitizeHTML(ticket.key);
+        tab.innerHTML = `<div class="ticket-key">${sanitizedKey}</div>`;
+
+        const clickHandler = () => this.selectAdditionalTicket(ticket.key);
+        this.addTrackedEventListener(tab, 'click', clickHandler);
+
+        return tab;
+    }
+
+    selectAdditionalTicket(ticketKey) {
+        // Update tab selection
+        document.querySelectorAll('.additional-ticket-tab').forEach(tab => {
+            tab.classList.remove('active');
+        });
+
+        const ticketTab = document.querySelector(`.additional-ticket-tab[data-ticket-key="${ticketKey}"]`);
+        if (ticketTab) {
+            ticketTab.classList.add('active');
+        }
+
+        // Show ticket details
+        this.selectedAdditionalTicketKey = ticketKey;
+        this.renderAdditionalTicketDetails(ticketKey);
+    }
+
+    renderAdditionalTicketDetails(ticketKey) {
+        const ticket = this.additionalTickets.find(t => t.key === ticketKey);
+        if (!ticket) return;
+
+        const detailsContainer = this.cachedElements.selectedAdditionalTicket;
+        if (!detailsContainer) return;
+
+        const ticketUrl = this.jiraConfig ?
+            `https://${this.escapeAttribute(this.jiraConfig.domain)}.atlassian.net/browse/${this.escapeAttribute(ticket.key)}` :
+            '#';
+
+        const sanitizedKey = this.sanitizeHTML(ticket.key);
+
+        detailsContainer.innerHTML = `
+            <div class="ticket-detail-card">
+                <div class="ticket-detail-header">
+                    <a href="${ticketUrl}" target="_blank" class="ticket-link">${sanitizedKey}</a>
+                </div>
+                <div class="ticket-form">
+                    <div class="form-group">
+                        <label>Yesterday</label>
+                        <textarea placeholder="What did you work on yesterday?" class="yesterday-input">${this.sanitizeHTML(ticket.yesterday)}</textarea>
+                    </div>
+                    <div class="form-group">
+                        <label>Today</label>
+                        <textarea placeholder="What will you work on today?" class="today-input">${this.sanitizeHTML(ticket.today)}</textarea>
+                    </div>
+                    <div class="form-group">
+                        <label>Blockers</label>
+                        <textarea placeholder="Any blockers or issues?" class="blockers-input">${this.sanitizeHTML(ticket.blockers)}</textarea>
+                    </div>
+                    <div class="form-group">
+                        <label>Completion Date</label>
+                        <input type="date" class="completion-date-input" value="${this.escapeAttribute(ticket.completionDate)}">
+                    </div>
+                    <div class="form-actions">
+                        <button class="submit-ticket-btn btn btn-primary">Submit Update</button>
+                        <button class="remove-additional-ticket-btn btn btn-secondary">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M3 6h18"/>
+                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
+                                <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/>
+                                <line x1="10" y1="11" x2="10" y2="17"/>
+                                <line x1="14" y1="11" x2="14" y2="17"/>
+                            </svg>
+                        </button>
+                    </div>
+                </div>
             </div>
         `;
 
-        const ticketInput = ticketDiv.querySelector('.ticket-input');
-        
-        // Convert ticket input to link when value changes
-        ticketInput.addEventListener('blur', () => {
-            const ticketKey = ticketInput.value.trim();
-            if (ticketKey && this.jiraConfig && this.jiraConfig.domain) {
-                this.convertInputToLink(ticketInput, ticketKey);
-            }
+        const card = detailsContainer.querySelector('.ticket-detail-card');
+
+        card.querySelectorAll('textarea, input[type="date"]').forEach(input => {
+            input.addEventListener('input', () => {
+                this.updateAdditionalTicketData(ticketKey, card);
+            });
         });
 
-        // Add remove functionality
-        ticketDiv.querySelector('.remove-ticket-btn').addEventListener('click', () => {
-            ticketDiv.remove();
+        const submitBtn = card.querySelector('.submit-ticket-btn');
+        submitBtn.addEventListener('click', () => {
+            this.updateAdditionalTicketData(ticketKey, card);
+            this.submitTicketUpdate(ticketKey, card);
         });
 
-        // Add submit functionality for individual freeform ticket
-        ticketDiv.querySelector('.submit-ticket-btn').addEventListener('click', () => {
-            const ticketKey = this.getTicketKeyFromRow(ticketDiv);
-            if (ticketKey) {
-                this.submitTicketUpdate(ticketKey, ticketDiv);
-            } else {
-                alert('Please enter a ticket number');
-            }
+        const removeBtn = card.querySelector('.remove-additional-ticket-btn');
+        removeBtn.addEventListener('click', () => {
+            this.removeAdditionalTicket(ticketKey);
         });
-
-        freeformTickets.appendChild(ticketDiv);
     }
 
-    convertInputToLink(input, ticketKey) {
-        const ticketUrl = `https://${this.jiraConfig.domain}.atlassian.net/browse/${ticketKey}`;
-        const link = document.createElement('a');
-        link.href = ticketUrl;
-        link.target = '_blank';
-        link.className = 'ticket-link';
-        link.title = 'Click to open ticket in Jira • Double-click to edit';
-        link.textContent = ticketKey;
-        link.dataset.ticketKey = ticketKey;
-        
-        // Add click handler to convert back to input for editing
-        link.addEventListener('dblclick', (e) => {
-            e.preventDefault();
-            this.convertLinkToInput(link, ticketKey);
-        });
-        
-        input.parentNode.replaceChild(link, input);
+    updateAdditionalTicketData(ticketKey, card) {
+        const ticket = this.additionalTickets.find(t => t.key === ticketKey);
+        if (!ticket) return;
+
+        ticket.yesterday = card.querySelector('.yesterday-input').value;
+        ticket.today = card.querySelector('.today-input').value;
+        ticket.blockers = card.querySelector('.blockers-input').value;
+        ticket.completionDate = card.querySelector('.completion-date-input').value;
+
+        // Save to storage
+        this.saveAdditionalTickets();
     }
 
-    convertLinkToInput(link, ticketKey) {
-        const input = document.createElement('input');
-        input.type = 'text';
-        input.className = 'ticket-input';
-        input.value = ticketKey;
-        input.placeholder = 'Ticket #';
-        
-        // Add blur event to convert back to link
-        input.addEventListener('blur', () => {
-            const newTicketKey = input.value.trim();
-            if (newTicketKey && this.jiraConfig && this.jiraConfig.domain) {
-                this.convertInputToLink(input, newTicketKey);
-            }
-        });
-        
-        link.parentNode.replaceChild(input, link);
-        input.focus();
-        input.select();
-    }
-
-    getTicketKeyFromRow(row) {
-        const ticketInput = row.querySelector('.ticket-input');
-        const ticketLink = row.querySelector('.ticket-link');
-        
-        if (ticketInput) {
-            return ticketInput.value.trim();
-        } else if (ticketLink) {
-            return ticketLink.dataset.ticketKey || ticketLink.textContent.trim();
+    removeAdditionalTicket(ticketKey) {
+        if (!confirm(`Remove ticket ${ticketKey}?`)) {
+            return;
         }
-        
-        return '';
+
+        this.additionalTickets = this.additionalTickets.filter(t => t.key !== ticketKey);
+        this.saveAdditionalTickets();
+        this.renderAdditionalTicketTabs();
+
+        // Show default message or select first ticket
+        if (this.additionalTickets.length > 0) {
+            this.selectAdditionalTicket(this.additionalTickets[0].key);
+        } else {
+            const detailsContainer = this.cachedElements.selectedAdditionalTicket;
+            if (detailsContainer) {
+                detailsContainer.innerHTML = `
+                    <div class="no-ticket-message">
+                        <p>Click the + button to add a new ticket</p>
+                    </div>
+                `;
+            }
+        }
+    }
+
+    isValidTicketKey(ticketKey) {
+        // Basic Jira issue key pattern PROJECT-123 (PROJECT min 2 uppercase letters)
+        return /^[A-Z][A-Z0-9]+-\d+$/.test(ticketKey.trim());
     }
 
     async submitTicketUpdate(ticketKey, customCard = null) {
         const card = customCard || document.querySelector(`[data-ticket-key="${ticketKey}"]`);
         if (!card) return;
+
+        if (!this.isValidTicketKey(ticketKey)) {
+            alert('Invalid ticket key format. Example: PROJ-123');
+            return;
+        }
 
         const updates = this.extractUpdatesFromCard(card);
         if (!this.validateUpdates(updates)) {
@@ -344,76 +676,22 @@ class StandupExtension {
             return;
         }
 
+        const submitBtn = card.querySelector('.submit-ticket-btn');
+        this.setButtonLoading(submitBtn, 'Posting...');
         try {
             await this.postUpdateToJira(ticketKey, updates);
             await this.saveUpdateHistory(ticketKey, updates);
-            
-            // Clear the form after successful submission
             this.clearCardInputs(card);
-            
             alert('Update posted successfully!');
         } catch (error) {
             console.error('Error submitting update:', error);
-            alert(`Failed to submit update: ${error.message}`);
+            const safeMessage = (error && typeof error.message === 'string') ? error.message : 'Unknown error';
+            alert(`Failed to submit update: ${safeMessage}`);
+        } finally {
+            this.restoreButtonState(submitBtn);
         }
     }
 
-    async submitAllUpdates() {
-        const allCards = document.querySelectorAll('.ticket-card');
-        const freeformTickets = document.querySelectorAll('.freeform-ticket');
-        
-        let successCount = 0;
-        let totalCount = 0;
-        const errors = [];
-
-        // Process assigned tickets
-        for (const card of allCards) {
-            const ticketKey = card.dataset.ticketKey;
-            const updates = this.extractUpdatesFromCard(card);
-            
-            if (this.validateUpdates(updates)) {
-                totalCount++;
-                try {
-                    await this.postUpdateToJira(ticketKey, updates);
-                    await this.saveUpdateHistory(ticketKey, updates);
-                    this.clearCardInputs(card);
-                    successCount++;
-                } catch (error) {
-                    errors.push(`${ticketKey}: ${error.message}`);
-                }
-            }
-        }
-
-        // Process freeform tickets
-        for (const ticket of freeformTickets) {
-            const ticketKey = ticket.querySelector('.ticket-input').value.trim();
-            if (!ticketKey) continue;
-
-            const updates = this.extractUpdatesFromCard(ticket);
-            
-            if (this.validateUpdates(updates)) {
-                totalCount++;
-                try {
-                    await this.postUpdateToJira(ticketKey, updates);
-                    await this.saveUpdateHistory(ticketKey, updates);
-                    this.clearCardInputs(ticket);
-                    successCount++;
-                } catch (error) {
-                    errors.push(`${ticketKey}: ${error.message}`);
-                }
-            }
-        }
-
-        // Show results
-        if (totalCount === 0) {
-            alert('No updates to submit. Please fill in at least one field for any ticket.');
-        } else if (successCount === totalCount) {
-            alert(`All ${successCount} updates submitted successfully!`);
-        } else {
-            const errorMessage = errors.length > 0 ? `\n\nErrors:\n${errors.join('\n')}` : '';
-            alert(`${successCount} of ${totalCount} updates submitted successfully.${errorMessage}`);
-        }
-    }
 
     extractUpdatesFromCard(card) {
         return {
@@ -429,16 +707,19 @@ class StandupExtension {
     }
 
     clearCardInputs(card) {
-        card.querySelector('.yesterday-input').value = '';
-        card.querySelector('.today-input').value = '';
-        card.querySelector('.blockers-input').value = '';
+        const y = card.querySelector('.yesterday-input');
+        const t = card.querySelector('.today-input');
+        const b = card.querySelector('.blockers-input');
+        if (y) y.value = '';
+        if (t) t.value = '';
+        if (b) b.value = '';
         // Don't clear completion date as it might be a planned date
     }
 
     async postUpdateToJira(ticketKey, updates) {
         const comment = this.formatUpdateComment(updates);
-        
-        const response = await this.makeJiraRequest(`/rest/api/3/issue/${ticketKey}/comment`, {
+
+        const response = await this.makeJiraRequest(`/rest/api/3/issue/${encodeURIComponent(ticketKey)}/comment`, {
             method: 'POST',
             body: JSON.stringify({
                 body: {
@@ -456,31 +737,34 @@ class StandupExtension {
         });
 
         if (!response.ok) {
-            const errorData = await response.json();
-            throw new Error(errorData.errorMessages?.[0] || 'Failed to post comment');
+            const errorData = await response.json().catch(() => ({}));
+            const errorMessage = Array.isArray(errorData.errorMessages) && errorData.errorMessages.length > 0
+                ? errorData.errorMessages[0]
+                : errorData.message || `HTTP ${response.status}: ${response.statusText}`;
+            throw new Error(errorMessage);
         }
     }
 
     formatUpdateComment(updates) {
         let comment = 'Daily Standup Update:\n\n';
-        
+
         if (updates.yesterday) {
             comment += `Yesterday: ${updates.yesterday}\n`;
         }
-        
+
         if (updates.today) {
             comment += `Today: ${updates.today}\n`;
         }
-        
+
         if (updates.blockers) {
             comment += `Blockers: ${updates.blockers}\n`;
         }
-        
+
         if (updates.completionDate) {
             const formattedDate = new Date(updates.completionDate).toLocaleDateString();
             comment += `Completion Date: ${formattedDate}\n`;
         }
-        
+
         return comment;
     }
 
@@ -488,18 +772,18 @@ class StandupExtension {
         try {
             const result = await chrome.storage.local.get(['updateHistory']);
             const history = result.updateHistory || [];
-            
+
             history.unshift({
                 ticketKey,
                 updates,
                 timestamp: new Date().toISOString()
             });
-            
+
             // Keep only last 50 entries
             if (history.length > 50) {
                 history.splice(50);
             }
-            
+
             await chrome.storage.local.set({ updateHistory: history });
         } catch (error) {
             console.error('Error saving update history:', error);
@@ -510,26 +794,32 @@ class StandupExtension {
         try {
             const result = await chrome.storage.local.get(['updateHistory']);
             const history = result.updateHistory || [];
-            
+
             const historyContent = document.getElementById('historyContent');
-            
+
             if (history.length === 0) {
                 historyContent.innerHTML = '<p>No update history found.</p>';
             } else {
-                historyContent.innerHTML = history.map(entry => `
-                    <div class="history-item">
-                        <h4>${entry.ticketKey}</h4>
-                        <div class="date">${new Date(entry.timestamp).toLocaleString()}</div>
-                        <div class="update-content">
-                            ${entry.updates.yesterday ? `<strong>Yesterday:</strong> ${entry.updates.yesterday}<br>` : ''}
-                            ${entry.updates.today ? `<strong>Today:</strong> ${entry.updates.today}<br>` : ''}
-                            ${entry.updates.blockers ? `<strong>Blockers:</strong> ${entry.updates.blockers}<br>` : ''}
-                            ${entry.updates.completionDate ? `<strong>Completion Date:</strong> ${new Date(entry.updates.completionDate).toLocaleDateString()}<br>` : ''}
-                        </div>
-                    </div>
-                `).join('');
+                historyContent.innerHTML = history.map(entry => {
+                    const safeKey = this.sanitizeHTML(entry.ticketKey || '');
+                    const safeYesterday = entry.updates.yesterday ? this.sanitizeHTML(entry.updates.yesterday) : '';
+                    const safeToday = entry.updates.today ? this.sanitizeHTML(entry.updates.today) : '';
+                    const safeBlockers = entry.updates.blockers ? this.sanitizeHTML(entry.updates.blockers) : '';
+                    const safeCompletion = entry.updates.completionDate ? new Date(entry.updates.completionDate).toLocaleDateString() : '';
+                    return `
+                        <div class="history-item">
+                            <h4>${safeKey}</h4>
+                            <div class="date">${new Date(entry.timestamp).toLocaleString()}</div>
+                            <div class="update-content">
+                                ${safeYesterday ? `<strong>Yesterday:</strong> ${safeYesterday}<br>` : ''}
+                                ${safeToday ? `<strong>Today:</strong> ${safeToday}<br>` : ''}
+                                ${safeBlockers ? `<strong>Blockers:</strong> ${safeBlockers}<br>` : ''}
+                                ${safeCompletion ? `<strong>Completion Date:</strong> ${safeCompletion}<br>` : ''}
+                            </div>
+                        </div>`;
+                }).join('');
             }
-            
+
             document.getElementById('historyModal').classList.remove('hidden');
         } catch (error) {
             console.error('Error loading history:', error);
@@ -541,10 +831,28 @@ class StandupExtension {
         document.getElementById('historyModal').classList.add('hidden');
     }
 
+    async clearHistory() {
+        if (!confirm('Clear all saved update history? This cannot be undone.')) return;
+        try {
+            await chrome.storage.local.set({ updateHistory: [] });
+            const historyContent = document.getElementById('historyContent');
+            if (historyContent) {
+                historyContent.innerHTML = '<p>No update history found.</p>';
+            }
+        } catch (e) {
+            console.error('Failed to clear history', e);
+            alert('Failed to clear history. See console for details.');
+        }
+    }
+
     async makeJiraRequest(endpoint, options = {}) {
+        if (!this.jiraConfig || !this.jiraConfig.domain || !this.jiraConfig.email || !this.jiraConfig.apiToken) {
+            throw new Error('Missing Jira configuration. Please configure settings.');
+        }
+
         const url = `https://${this.jiraConfig.domain}.atlassian.net${endpoint}`;
         const auth = btoa(`${this.jiraConfig.email}:${this.jiraConfig.apiToken}`);
-        
+
         const defaultOptions = {
             headers: {
                 'Authorization': `Basic ${auth}`,
@@ -552,7 +860,7 @@ class StandupExtension {
                 'Content-Type': 'application/json'
             }
         };
-        
+
         const finalOptions = {
             ...defaultOptions,
             ...options,
@@ -561,7 +869,7 @@ class StandupExtension {
                 ...options.headers
             }
         };
-        
+
         return fetch(url, finalOptions);
     }
 }

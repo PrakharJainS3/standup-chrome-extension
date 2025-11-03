@@ -1,11 +1,10 @@
 {
   "manifest_version": 3,
   "name": "SCRUM Daily Standup",
-  "version": "1.0",
+  "version": "1.1.0",
   "description": "Chrome extension to facilitate daily standup meetings for SCRUM teams",
   "permissions": [
-    "storage",
-    "activeTab"
+    "storage"
   ],
   "host_permissions": [
     "https://*.atlassian.net/*"
