@@ -88,7 +88,7 @@ Completion Date: [Planned completion date]
 ## Technical Details
 
 - **Manifest Version**: 3 (latest Chrome extension standard)
-- **Permissions**: Storage, Active Tab, Jira domain access
+- **Permissions**: Storage, host permissions for Jira domains (https://*.atlassian.net/*)
 - **Storage**: Chrome's sync storage for settings, local storage for history
 - **API**: Jira REST API v3
 - **Security**: Basic authentication with API tokens
@@ -168,6 +168,11 @@ Contributions are welcome! Please read the contributing guidelines before submit
 This project is licensed under the MIT License - see the LICENSE file for details.
 
 ## Changelog
+
+### Version 1.1.0
+- Enhanced UI and improved functionality
+- Updated manifest configuration
+- Bug fixes and improvements
 
 ### Version 1.0.0
 - Initial release
